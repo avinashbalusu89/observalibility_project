@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EC2 application tag to New Relic policy synchronization
+
+Parameters:
+  NewRelicApiKey:
+    Type: String
+    NoEcho: true
+
+  NewRelicAccountId:
+    Type: String
+
+  ArtifactBucket:
+    Type: String
+
+  ArtifactKey:
+    Type: String
+
+Resources:
+
+  SyncFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: nr-sync-execution-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ec2-describe-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                Resource: "*"
+
+  SyncFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: nr-policy-reconciler
+      Runtime: python3.11
+      Handler: handler.handler
+      Timeout: 30
+      Role: !GetAtt SyncFunctionRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+      Environment:
+        Variables:
+          NEW_RELIC_API_KEY: !Ref NewRelicApiKey
+          NEW_RELIC_ACCOUNT_ID: !Ref NewRelicAccountId
+
+  Ec2StateRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ec2-running-trigger
+      EventPattern:
+        source:
+          - aws.ec2
+        detail-type:
+          - EC2 Instance State-change Notification
+        detail:
+          state:
+            - running
+      Targets:
+        - Arn: !GetAtt SyncFunction.Arn
+          Id: Ec2LambdaTarget
+
+  ScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: nr-reconcile-schedule
+      ScheduleExpression: rate(5 minutes)
+      Targets:
+        - Arn: !GetAtt SyncFunction.Arn
+          Id: ScheduleLambdaTarget
+
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SyncFunction
+      Principal: events.amazonaws.com
+
+Outputs:
+  FunctionName:
+    Value: !Ref SyncFunction
+
+  FunctionArn:
+    Value: !GetAtt SyncFunction.Arn
